@@ -1,0 +1,24 @@
+[Unit]
+Description=Synology DSM 7 OVS Manager Privileged Root Agent
+After=network-online.target openvswitch.service ovs-manager-restore.service
+Wants=network-online.target
+ConditionPathExists=/var/packages/ovs_manager/target/bin/ovs_agent.py
+
+[Service]
+Type=simple
+User=root
+Group=root
+RuntimeDirectory=ovs-manager
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/python3 /var/packages/ovs_manager/target/bin/ovs_agent.py \
+  --socket /run/ovs-manager/agent.sock \
+  --group http \
+  --config /var/packages/ovs_manager/var/ovs-config.json \
+  --log /var/packages/ovs_manager/var/restore.log \
+  --watchdog-grace 120
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

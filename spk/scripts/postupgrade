@@ -1,0 +1,13 @@
+#!/bin/sh
+# DSM 7 套件升级后钩子：若此前已安装系统服务且已授权 SimplePermissionManager，则自动同步新单元并重启 Agent。
+SPM_EXEC="/usr/local/bin/spm-exec"
+HELPER="/var/packages/ovs_manager/target/bin/ovs_spm_exec.py"
+
+if [ -x "$SPM_EXEC" ] && [ -x "$HELPER" ]; then
+  if [ -f "/etc/systemd/system/ovs-manager-agent.service" ]; then
+    printf '{"action":"setup_persistence","params":{"restore_only":false}}\n' | "$SPM_EXEC" "$HELPER" >/dev/null 2>&1 || true
+  elif [ -f "/etc/systemd/system/ovs-manager-restore.service" ]; then
+    printf '{"action":"setup_persistence","params":{"restore_only":true}}\n' | "$SPM_EXEC" "$HELPER" >/dev/null 2>&1 || true
+  fi
+fi
+exit 0

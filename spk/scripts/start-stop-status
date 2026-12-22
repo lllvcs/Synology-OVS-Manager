@@ -1,0 +1,32 @@
+#!/bin/sh
+# DSM 7 Package start-stop-status script for ovs_manager (DSM 内嵌 CGI 模式，零额外监听端口)
+
+PKG_NAME="ovs_manager"
+VAR_DIR="${SYNOPKG_PKGVAR:-/var/packages/${PKG_NAME}/var}"
+STATE_FILE="${VAR_DIR}/package.running"
+
+case "$1" in
+    start)
+        mkdir -p "$VAR_DIR" "$VAR_DIR/backups"
+        date -Iseconds > "$STATE_FILE"
+        exit 0
+        ;;
+    stop)
+        rm -f "$STATE_FILE"
+        exit 0
+        ;;
+    status)
+        if [ -f "$STATE_FILE" ]; then
+            exit 0
+        else
+            exit 3
+        fi
+        ;;
+    log)
+        echo "${VAR_DIR}/restore.log"
+        exit 0
+        ;;
+    *)
+        exit 1
+        ;;
+esac

@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DSM 7 Open vSwitch Manager</title>
+  <script>
+    (function () {
+      try {
+        var pref = localStorage.getItem("ovs_theme") || "auto";
+        var dark = pref === "dark" || (pref === "auto" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="assets/ovs_app.css?v=2.1.1-r2" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon">OVS</div>
+        <div>
+          <h1 data-i18n="app_title">Open vSwitch 管理器</h1>
+          <p class="subtitle" data-i18n="app_subtitle">Synology DSM 7 交互式虚拟交换机、物理网口扩展与健康容灾引擎</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span id="badge-user" class="badge badge-neutral hidden">--</span>
+        <span id="badge-mode" class="badge badge-neutral" data-i18n="status_checking">检测状态中...</span>
+        <span id="badge-ovs" class="badge badge-neutral">OVS: --</span>
+        <span id="badge-health" class="badge badge-neutral">--</span>
+        <button class="btn btn-secondary" id="btn-refresh" data-i18n="btn_refresh">刷新拓扑</button>
+        <button class="btn btn-secondary" id="btn-snapshot" data-i18n="btn_snapshot" data-i18n-title="btn_snapshot_title">导入当前快照</button>
+        <button class="btn btn-secondary" id="btn-dryrun" data-i18n="btn_dryrun">预览命令</button>
+        <button class="btn btn-danger" id="btn-reset" data-i18n="btn_reset" data-i18n-title="btn_reset_title">一键重置</button>
+        <button class="btn btn-primary" id="btn-apply" data-i18n="btn_apply">保存并应用</button>
+      </div>
+    </header>
+
+    <div id="auth-banner" class="banner banner-warning hidden">
+      <div>
+        <strong data-i18n="banner_unauth_title">当前处于只读/离线编辑模式（尚未完成 Root 授权）</strong>
+        <p id="auth-banner-detail" data-i18n="banner_unauth_desc">请选择任一授权方案：方案 A 在「权限管理器 (SimplePermissionManager)」中勾选授权 ovs_manager 即可零 SSH 直连；或方案 B 执行下方 SSH 初始化脚本：</p>
+        <code id="setup-cmd">sudo /var/packages/ovs_manager/target/bin/setup-root-agent.sh</code>
+      </div>
+      <div class="btn-row" style="margin-top:0">
+        <button class="btn btn-primary btn-sm" id="btn-goto-setup" data-i18n="btn_goto_setup">前往初次安装设置</button>
+        <button class="btn btn-secondary btn-sm" id="btn-copy-setup" data-i18n="btn_copy_cmd">复制命令</button>
+      </div>
+    </div>
+
+    <div id="toast" class="toast hidden"></div>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="topology" data-i18n="tab_topology">实时拓扑</button>
+      <button class="tab" data-tab="nics"><span data-i18n="tab_nics">物理网口 / 交换机</span> <span class="count" id="cnt-nics">0</span></button>
+      <button class="tab" data-tab="ports"><span data-i18n="tab_ports">VLAN 接口与端口</span> <span class="count" id="cnt-ports">0</span></button>
+      <button class="tab" data-tab="bridges"><span data-i18n="tab_bridges">自定义网桥</span> <span class="count" id="cnt-bridges">0</span></button>
+      <button class="tab" data-tab="patches"><span data-i18n="tab_patches">Patch 互联</span> <span class="count" id="cnt-patches">0</span></button>
+      <button class="tab" data-tab="commands"><span data-i18n="tab_commands">自定义命令</span> <span class="count" id="cnt-commands">0</span></button>
+      <button class="tab" data-tab="health" data-i18n="tab_health">健康检测与容灾</button>
+      <button class="tab" data-tab="settings" data-i18n="tab_settings">基准快照与日志</button>
+      <button class="tab" data-tab="setup" data-i18n="tab_setup">初次安装设置</button>
+      <button class="tab" data-tab="about" data-i18n="tab_about">关于</button>
+    </nav>
+
+    <main class="content">
+      <!-- 1. 实时拓扑 -->
+      <section id="tab-topology" class="tab-panel active">
+        <div id="topo-error" class="banner banner-danger hidden"></div>
+        <div id="topo-cards" class="bridge-grid"></div>
+        <details class="card raw-box">
+          <summary data-i18n="topo_raw_summary">查看原始 ovs-vsctl show 输出</summary>
+          <pre id="raw-show">...</pre>
+        </details>
+      </section>
+
+      <!-- 2. 物理网口 / 交换机拓展 -->
+      <section id="tab-nics" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 data-i18n="nics_live_title">设备物理网口实时状态</h2>
+              <p class="muted" data-i18n="nics_live_desc">将多网口设备中的空闲网口（如 eth1、eth2）并入已接入网络的主网桥（如 ovs_eth0 / ovs_bond0），即可让群晖充当二层虚拟交换机拓展网络，且开机自动持久生效。</p>
+            </div>
+            <div class="btn-row" style="margin-top:0">
+              <button class="btn btn-primary btn-sm" id="btn-switch-wizard" data-i18n="btn_switch_wizard">⚡ 一键组建虚拟交换机</button>
+              <button class="btn btn-secondary btn-sm" id="btn-add-nic" data-i18n="btn_add_nic">+ 手动添加网口归属</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="th_phys_nic">物理网口</th>
+                  <th data-i18n="th_cur_bridge">当前归属网桥</th>
+                  <th data-i18n="th_def_bridge">默认网桥</th>
+                  <th data-i18n="th_link_mtu">链路状态 / MTU</th>
+                  <th data-i18n="th_mac">MAC 地址</th>
+                  <th data-i18n="th_cur_vlan">当前 VLAN</th>
+                  <th data-i18n="th_quick_action">快捷操作</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-live-nics"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 data-i18n="nics_rules_title">持久化物理网口归属规则</h2>
+              <p class="muted" data-i18n="nics_rules_desc">以下规则会在点击「保存并应用」及每次系统重启后自动执行（先解绑旧网桥，再接入目标网桥并启用链路）。</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="th_enabled">启用</th>
+                  <th data-i18n="th_phys_nic">物理网口</th>
+                  <th data-i18n="th_target_bridge">目标交换网桥</th>
+                  <th data-i18n="th_vlan_cfg">VLAN Mode / Tag / Trunks</th>
+                  <th data-i18n="th_cleanup_old">清理原空网桥</th>
+                  <th data-i18n="th_comment">备注</th>
+                  <th data-i18n="th_action">操作</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-nic-bindings"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. VLAN 接口与端口 -->
+      <section id="tab-ports" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 data-i18n="ports_title">持久化端口 / Internal VLAN 接口</h2>
+              <p class="muted" data-i18n="ports_desc">常用于在 ovs_bond0 或 ovs_eth0 上创建多 VLAN 虚拟网卡并自动分配静态 IP，开机自动重建。</p>
+            </div>
+            <button class="btn btn-primary btn-sm" id="btn-add-port" data-i18n="btn_add_port">+ 新增端口 / VLAN 接口</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="th_enabled">启用</th>
+                  <th data-i18n="th_bridge">所属网桥</th>
+                  <th data-i18n="th_port_name">端口名</th>
+                  <th data-i18n="th_type">类型</th>
+                  <th data-i18n="th_vlan_tag">VLAN Tag / Trunks</th>
+                  <th data-i18n="th_ip_cidr">IP / CIDR</th>
+                  <th data-i18n="th_mtu_state">MTU / 状态</th>
+                  <th data-i18n="th_comment">备注</th>
+                  <th data-i18n="th_action">操作</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-ports"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 自定义网桥 -->
+      <section id="tab-bridges" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 data-i18n="bridges_title">持久化自定义网桥 / Fake Bridge</h2>
+              <p class="muted" data-i18n="bridges_desc">用于创建独立虚拟交换机或基于父网桥的 VLAN Fake Bridge。</p>
+            </div>
+            <button class="btn btn-primary btn-sm" id="btn-add-bridge" data-i18n="btn_add_bridge">+ 新增网桥</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="th_enabled">启用</th>
+                  <th data-i18n="th_bridge_name">网桥名</th>
+                  <th data-i18n="th_parent_bridge">父网桥 (Fake Bridge)</th>
+                  <th>VLAN</th>
+                  <th>Fail Mode</th>
+                  <th>STP</th>
+                  <th data-i18n="th_comment">备注</th>
+                  <th data-i18n="th_action">操作</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-bridges"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Patch 互联 -->
+      <section id="tab-patches" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 data-i18n="patches_title">网桥间 Patch 互联端口</h2>
+              <p class="muted" data-i18n="patches_desc">通过成对的 type=patch 端口将两个 OVS 网桥二层直连。</p>
+            </div>
+            <button class="btn btn-primary btn-sm" id="btn-add-patch" data-i18n="btn_add_patch">+ 新增 Patch 互联</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="th_enabled">启用</th>
+                  <th data-i18n="th_patch_a">网桥 A / 端口 A</th>
+                  <th>VLAN A</th>
+                  <th data-i18n="th_patch_b">网桥 B / 端口 B</th>
+                  <th>VLAN B</th>
+                  <th data-i18n="th_comment">备注</th>
+                  <th data-i18n="th_action">操作</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-patches"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. 自定义命令 -->
+      <section id="tab-commands" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 data-i18n="cmds_title">高级自定义命令（开机后置执行）</h2>
+              <p class="muted" data-i18n="cmds_desc">可直接迁移您原先在群晖任务计划中编写的 ovs-vsctl / ovs-ofctl / ip 命令。</p>
+            </div>
+            <button class="btn btn-primary btn-sm" id="btn-add-cmd" data-i18n="btn_add_cmd">+ 新增命令</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="th_enabled">启用</th>
+                  <th data-i18n="th_cmd_content">命令内容</th>
+                  <th data-i18n="th_comment">备注</th>
+                  <th data-i18n="th_action">操作</th>
+                </tr>
+              </thead>
+              <tbody id="tbody-commands"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. 健康检测与容灾 -->
+      <section id="tab-health" class="tab-panel">
+        <div class="grid-2">
+          <div class="card">
+            <h2 data-i18n="hc_title">多网关健康检测与断网自动恢复</h2>
+            <p class="muted" style="margin-bottom:14px" data-i18n="hc_desc">由后台 Root 看门狗持续检测多个网关连通性。当误操作导致断网并持续失败达阈值时，自动回滚上一次良好配置或重置至基准网络（严格保留 tap*/vnet* 虚拟机网卡）。</p>
+            <div class="form-group">
+              <label class="checkbox-row">
+                <input type="checkbox" id="hc-enabled" />
+                <span data-i18n="hc_enable_label">启用后台健康检测与断网自动恢复</span>
+              </label>
+            </div>
+            <div class="form-group">
+              <label for="hc-targets" data-i18n="hc_targets_label">检测网关 / 目标 IP 列表（逗号或换行分隔，建议填主网关 + 备用网关/DNS）</label>
+              <input type="text" id="hc-targets" data-i18n-placeholder="hc_targets_ph" placeholder="例如: 192.168.1.1, 223.5.5.5" />
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="hc-interval" data-i18n="hc_interval_label">检测周期（秒，5-300）</label>
+                <input type="number" id="hc-interval" min="5" max="300" value="15" />
+              </div>
+              <div class="form-group">
+                <label for="hc-threshold" data-i18n="hc_threshold_label">连续失败触发次数（2-60）</label>
+                <input type="number" id="hc-threshold" min="2" max="60" value="4" />
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="hc-timeout" data-i18n="hc_timeout_label">单次 Ping 超时（秒，1-10）</label>
+                <input type="number" id="hc-timeout" min="1" max="10" value="2" />
+              </div>
+              <div class="form-group">
+                <label for="hc-cooldown" data-i18n="hc_cooldown_label">恢复后冷却时间（秒）</label>
+                <input type="number" id="hc-cooldown" min="30" max="3600" value="180" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="hc-action" data-i18n="hc_action_label">断网触发自动恢复动作</label>
+              <select id="hc-action">
+                <option value="rollback_last" data-i18n="hc_act_rollback">优先回滚到上一次应用前配置（无备份则恢复基准快照）</option>
+                <option value="reset_baseline" data-i18n="hc_act_baseline">直接恢复到基准网络拓扑快照 (baseline.json)</option>
+                <option value="reset_rule" data-i18n="hc_act_rule">直接按群晖默认命名规则重置全部网桥与网口 (ovs_ethN ↔ ethN)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="checkbox-row">
+                <input type="checkbox" id="hc-all-fail" checked />
+                <span data-i18n="hc_all_fail_label">仅当全部目标同时 Ping 失败时才判定为断网（推荐，防止单点波动误触发）</span>
+              </label>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-primary" id="btn-save-health" data-i18n="btn_save_health">保存健康检测配置</button>
+              <button class="btn btn-secondary" id="btn-probe-now" data-i18n="btn_probe_now">立即探测一次</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 data-i18n="hc_status_title">看门狗实时状态</h2>
+              <button class="btn btn-secondary btn-sm" id="btn-refresh-health" data-i18n="btn_refresh_status">刷新状态</button>
+            </div>
+            <div id="health-status-box" class="muted">...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 8. 基准快照、持久化设置与日志 -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="grid-2">
+          <div class="card">
+            <h2 data-i18n="set_title">基准拓扑快照 & 开机恢复策略</h2>
+            <div id="baseline-summary" class="banner banner-warning" style="margin-top:8px;margin-bottom:14px">...</div>
+            <div class="btn-row" style="margin-top:0;margin-bottom:16px">
+              <button class="btn btn-secondary btn-sm" id="btn-capture-baseline" data-i18n="btn_capture_baseline">更新基准快照（以当前网络为准）</button>
+              <button class="btn btn-danger btn-sm" id="btn-reset-settings" data-i18n="btn_reset_all">一键重置网络与配置</button>
+            </div>
+
+            <div class="form-group">
+              <label class="checkbox-row">
+                <input type="checkbox" id="set-restore-boot" />
+                <span data-i18n="set_restore_boot">启用开机自动恢复（通过 systemd ovs-manager-restore.service）</span>
+              </label>
+            </div>
+            <div class="form-group">
+              <label for="set-wait-timeout" data-i18n="set_wait_timeout">等待 OVS 与基础网桥就绪超时时间（秒）</label>
+              <input type="number" id="set-wait-timeout" min="5" max="300" value="90" />
+            </div>
+            <div class="form-group">
+              <label for="set-wait-bridges" data-i18n="set_wait_bridges">额外等待就绪的网桥（逗号分隔，可留空自动推断）</label>
+              <input type="text" id="set-wait-bridges" data-i18n-placeholder="set_wait_bridges_ph" placeholder="例如: ovs_bond0, ovs_eth0" />
+            </div>
+            <div class="form-group">
+              <label class="checkbox-row">
+                <input type="checkbox" id="set-stop-error" />
+                <span data-i18n="set_stop_error">单步命令出错时立即中止后续步骤</span>
+              </label>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-primary" id="btn-save-only" data-i18n="btn_save_only">仅保存配置</button>
+              <button class="btn btn-secondary" id="btn-export-script" data-i18n="btn_export_script">导出 Shell 脚本</button>
+              <button class="btn btn-secondary" id="btn-export-json" data-i18n="btn_export_json">导出 JSON</button>
+              <label class="btn btn-secondary file-btn">
+                <span data-i18n="btn_import_json">导入 JSON</span> <input type="file" id="input-import-json" accept=".json" hidden />
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 data-i18n="logs_title">恢复与健康检测日志</h2>
+              <button class="btn btn-secondary btn-sm" id="btn-refresh-logs" data-i18n="btn_refresh_logs">刷新日志</button>
+            </div>
+            <pre id="logs-view" class="log-pre">...</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- 9. 初次安装设置（双提权方案：SimplePermissionManager 直连 vs SSH Root Agent） -->
+      <section id="tab-setup" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 data-i18n="setup_diag_title">当前权限与执行模式诊断</h2>
+              <p class="muted" data-i18n="setup_diag_desc">本套件提供两种 Root 提权方案，您可按需切换。支持结合「权限管理器 (SimplePermissionManager)」绕过 Agent 直接设置 OVS，或使用传统的 SSH 初始化脚本。</p>
+            </div>
+            <button class="btn btn-secondary btn-sm" id="btn-recheck-priv" data-i18n="btn_recheck_priv">重新检测权限</button>
+          </div>
+
+          <div id="setup-diag-grid" class="diag-grid"></div>
+
+          <div class="form-group" style="max-width:520px;margin-bottom:0">
+            <label for="select-exec-mode" data-i18n="exec_mode_label">执行引擎偏好（立即生效并持久化）</label>
+            <div style="display:flex;gap:8px;align-items:center">
+              <select id="select-exec-mode">
+                <option value="auto" data-i18n="exec_mode_auto">自动选择（优先已连接的 Root Agent，否则自动使用 SPM 直连）</option>
+                <option value="spm_direct" data-i18n="exec_mode_spm">方案 A：权限管理器直连 Root（绕过 Agent 守护进程）</option>
+                <option value="root_agent" data-i18n="exec_mode_agent">方案 B：Root Agent 常驻代理（Unix Socket + 24h 看门狗）</option>
+              </select>
+              <button class="btn btn-primary btn-sm" id="btn-save-exec-mode" style="white-space:nowrap" data-i18n="btn_apply_mode">应用模式</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <!-- 方案 A: SimplePermissionManager -->
+          <div class="scheme-card" id="card-scheme-spm">
+            <div>
+              <div class="card-header" style="margin-bottom:10px">
+                <h2 data-i18n="scheme_a_title">方案 A：权限管理器 (SimplePermissionManager) 零 SSH 直连</h2>
+                <span class="badge badge-info" id="badge-scheme-a">--</span>
+              </div>
+              <p class="muted" data-i18n="scheme_a_desc">无需开启 SSH！利用 SimplePermissionManager 提供的 <code>/usr/local/bin/spm-exec</code> 提权入口，本套件可直接以 Root 身份读写 OVS，完全绕过后台 Agent 守护进程。</p>
+              <ol class="step-list">
+                <li data-i18n="scheme_a_s1">在套件中心安装并激活 <a href="https://github.com/XPEnology-Community/SimplePermissionManager" target="_blank" rel="noopener">SimplePermissionManager（权限管理器）</a>。</li>
+                <li data-i18n="scheme_a_s2">打开权限管理器，切换到 <strong>Package（套件）</strong> 选项卡，勾选启用 <code>ovs_manager</code> 套件授权。</li>
+                <li data-i18n="scheme_a_s3">返回本页面点击「重新检测权限」，即可立即进入 <strong>SPM 直连 Root</strong> 模式操作 OVS。</li>
+                <li data-i18n="scheme_a_s4">（推荐）授权成功后，点击下方按钮一键写入开机持久化恢复服务，全程无需 SSH。</li>
+              </ol>
+            </div>
+            <div>
+              <div class="btn-row">
+                <button class="btn btn-primary btn-sm" id="btn-spm-restore-only" data-i18n="btn_spm_restore_only">一键部署开机恢复（纯 SPM 直连，不启 Agent）</button>
+                <button class="btn btn-secondary btn-sm" id="btn-spm-full-setup" data-i18n="btn_spm_full_setup">一键部署开机恢复 + 24h 看门狗 Agent</button>
+              </div>
+              <pre id="spm-setup-output" class="hidden" style="margin-top:10px"></pre>
+            </div>
+          </div>
+
+          <!-- 方案 B: SSH / Task Scheduler -->
+          <div class="scheme-card" id="card-scheme-ssh">
+            <div>
+              <div class="card-header" style="margin-bottom:10px">
+                <h2 data-i18n="scheme_b_title">方案 B：传统 SSH / 任务计划初始化脚本</h2>
+                <span class="badge badge-neutral" id="badge-scheme-b">--</span>
+              </div>
+              <p class="muted" data-i18n="scheme_b_desc">不依赖第三方权限管理器。执行一次初始化脚本即可安装本地 Unix Socket Root 代理服务（含 24 小时多网关健康看门狗）及 systemd 开机自动恢复服务。</p>
+              <ol class="step-list">
+                <li data-i18n="scheme_b_s1">通过 SSH 登录群晖（或在 <strong>控制面板 → 任务计划</strong> 新建以 <code>root</code> 运行的用户自定义脚本并手动运行一次）。</li>
+                <li data-i18n="scheme_b_s2">执行以下完整初始化命令（推荐，含开机恢复与 24h 看门狗）：</li>
+              </ol>
+              <div class="code-copy-box">
+                <code id="cmd-full-setup">sudo /var/packages/ovs_manager/target/bin/setup-root-agent.sh</code>
+                <button class="btn btn-secondary btn-sm" data-copy="cmd-full-setup" data-i18n="btn_copy">复制</button>
+              </div>
+              <p class="muted" style="margin-top:10px" data-i18n="scheme_b_s3">如果仅需安装开机恢复服务（不启动常驻 Agent），可附加 <code>--restore-only</code> 参数：</p>
+              <div class="code-copy-box">
+                <code id="cmd-restore-only">sudo /var/packages/ovs_manager/target/bin/setup-root-agent.sh --restore-only</code>
+                <button class="btn btn-secondary btn-sm" data-copy="cmd-restore-only" data-i18n="btn_copy">复制</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="card-header">
+            <div>
+              <h2 data-i18n="pref_card_title">界面显示偏好（语言与主题颜色）</h2>
+              <p class="muted" data-i18n="pref_card_desc">选择界面语言与主题外观，设置会立即生效并保存在本地浏览器中。</p>
+            </div>
+          </div>
+          <div class="form-row-2" style="max-width:640px">
+            <div class="form-group" style="margin-bottom:0">
+              <label for="select-lang" data-i18n="pref_lang_label">界面语言</label>
+              <select id="select-lang" aria-label="Language">
+                <option value="auto" data-i18n="lang_auto">🌐 自动语言</option>
+                <option value="zh">中文</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom:0">
+              <label for="select-theme" data-i18n="pref_theme_label">主题颜色</label>
+              <select id="select-theme" aria-label="Theme">
+                <option value="auto" data-i18n="theme_auto">◐ 跟随系统</option>
+                <option value="light" data-i18n="theme_light">☀ 浅色主题</option>
+                <option value="dark" data-i18n="theme_dark">☾ 深色主题</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 10. 关于 -->
+      <section id="tab-about" class="tab-panel">
+        <div class="grid-2">
+          <div class="card">
+            <h2 data-i18n="about_info_title">套件信息</h2>
+            <table class="kv-table" style="margin-top:10px">
+              <tbody>
+                <tr><td data-i18n="about_name_k">套件名称</td><td>OVS Manager (<code>ovs_manager</code>)</td></tr>
+                <tr><td data-i18n="about_ver_k">当前版本</td><td><code>v2.1.1</code></td></tr>
+                <tr><td data-i18n="about_author_k">作者</td><td><a href="https://github.com/lllvcs" target="_blank" rel="noopener">lllvcs</a></td></tr>
+                <tr><td data-i18n="about_repo_k">项目地址</td><td><a href="https://github.com/lllvcs/Synology-OVS-Manager" target="_blank" rel="noopener">https://github.com/lllvcs/Synology-OVS-Manager</a></td></tr>
+                <tr><td data-i18n="about_dsm_k">适配系统</td><td>Synology DSM 7.0+ (<code>noarch</code>)</td></tr>
+                <tr><td data-i18n="about_ui_k">呈现方式</td><td data-i18n="about_ui_v">DSM 桌面原生应用窗口（零额外开放端口，复用 DSM HTTPS 与管理员鉴权）</td></tr>
+                <tr><td data-i18n="about_priv_k">提权架构</td><td data-i18n="about_priv_v">双模式支持：SimplePermissionManager (<code>spm-exec</code>) 直连 Root / 本地 Unix Socket Root Agent</td></tr>
+                <tr><td data-i18n="about_vm_k">虚拟化保护</td><td><code>tap*</code>, <code>vnet*</code>, <code>veth*</code>, <code>fwbr*</code>, <code>fwln*</code>, <code>fwpr*</code>, <code>vif*</code>, <code>virbr*</code>, <code>docker*</code>, <code>ovs-system</code></td></tr>
+                <tr><td data-i18n="about_lic_k">开源协议</td><td>MIT License</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card">
+            <h2 data-i18n="about_features_title">核心能力与生态集成</h2>
+            <ul class="step-list" style="margin-top:12px">
+              <li data-i18n="about_f1"><strong>多网口虚拟交换机</strong>：图形化将空闲物理网口并入主管理网桥，支持 VLAN Access / Trunk / Native-Untagged 与开机自动恢复。</li>
+              <li data-i18n="about_f2"><strong>深度重置与基准快照</strong>：首次运行自动记录 <code>baseline.json</code>，支持按基准快照或群晖默认命名规则一键复位，同时严格保护虚拟机网卡不被误删。</li>
+              <li data-i18n="about_f3"><strong>多网关健康看门狗</strong>：持续检测多个网关连通性，断网达阈值自动回滚至 <code>last-good-config.json</code> 或基准网络，避免改坏管理口失联。</li>
+              <li data-i18n="about_f4"><strong>安全零端口设计</strong>：通过 DSM 原生 <code>authenticate.cgi</code> + <code>administrators</code> 组 + <code>X-SYNO-TOKEN</code> CSRF 三重校验，不额外暴露任何 TCP 端口。</li>
+              <li data-i18n="about_f5"><strong>权限管理器生态</strong>：原生支持配合 <a href="https://github.com/XPEnology-Community/SimplePermissionManager" target="_blank" rel="noopener">XPEnology-Community/SimplePermissionManager</a> 免 SSH 授权直连执行。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 通用弹窗 -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="modal-title">标题</h3>
+        <button class="icon-close" id="modal-close">&times;</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-footer" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <script src="assets/i18n_theme.js?v=2.1.1-r2"></script>
+  <script src="assets/ovs_app.js?v=2.1.1-r2"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+#!/bin/sh
+# DSM 7 套件卸载钩子：若已安装并授权 SimplePermissionManager，则尝试优雅清理后台 systemd 服务与 rc.d 脚本。
+# 因 DSM 7 套件以非特权用户运行，清理失败时绝不阻断正常卸载。
+SPM_EXEC="/usr/local/bin/spm-exec"
+HELPER="/var/packages/ovs_manager/target/bin/ovs_spm_exec.py"
+
+if [ -x "$SPM_EXEC" ] && [ -x "$HELPER" ]; then
+  printf '{"action":"cleanup_services","params":{}}\n' | "$SPM_EXEC" "$HELPER" >/dev/null 2>&1 || true
+fi
+exit 0

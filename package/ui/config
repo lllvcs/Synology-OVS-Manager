@@ -1,0 +1,20 @@
+{
+  "dsm-wrapper.js": {
+    "SYNOCOMMUNITY.OVSManager.AppInstance": {
+      "type": "app",
+      "title": "OVS 管理器",
+      "desc": "Synology DSM 7 Open vSwitch 交互式管理与持久化",
+      "version": "2.1.1",
+      "icon": "images/ovs_manager_{0}.png",
+      "allowMultiInstance": false,
+      "allUsers": false,
+      "appWindow": "SYNOCOMMUNITY.OVSManager.AppWindow",
+      "depend": ["SYNOCOMMUNITY.OVSManager.AppWindow"]
+    },
+    "SYNOCOMMUNITY.OVSManager.AppWindow": {
+      "type": "lib",
+      "title": "OVS 管理器",
+      "icon": "images/ovs_manager_{0}.png"
+    }
+  }
+}

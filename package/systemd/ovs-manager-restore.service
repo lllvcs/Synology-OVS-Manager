@@ -1,0 +1,18 @@
+[Unit]
+Description=Synology DSM 7 OVS Manager Boot Persistence Restore
+After=network-online.target openvswitch.service ovs-vswitchd.service pkg-Virtualization.service
+Wants=network-online.target
+ConditionPathExists=/var/packages/ovs_manager/target/bin/ovs_agent.py
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/python3 /var/packages/ovs_manager/target/bin/ovs_agent.py \
+  --restore-boot \
+  --config /var/packages/ovs_manager/var/ovs-config.json \
+  --log /var/packages/ovs_manager/var/restore.log
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
